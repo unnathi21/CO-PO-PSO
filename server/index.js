@@ -6,9 +6,12 @@ import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { generateCOPOMatrix } from './copoLogic.js';
-import { getPOData } from './poData.js';
+import { getPOData, getPSOData, getPONumbers, getPSONumbers } from './poData.js';
 import { extractSyllabusText, extractSyllabusTopics } from './syllabusParser.js';
 import { generateDOCX } from './docxGenerator.js';
+import { generateCourseOutcomes } from './coGenerationService.js';
+import { mapQuestionsToCO } from './questionMappingService.js';
+import { calculateCOAttainment, calculatePOPSOAttainment, buildMatrixFromCOMapping } from './attainmentService.js';
 import fs from 'fs';
 
 // Get __dirname for ES modules
@@ -28,7 +31,7 @@ if (process.env.MISTRALAI_API_KEY) {
 }
 
 const app = express();
-const PORT = process.env.PORT || 5001;
+const PORT = process.env.PORT || 5050;
 
 app.use(cors({
   origin: process.env.FRONTEND_URL || '*',
@@ -61,9 +64,14 @@ if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
 
-// Serve PO data
+// Serve PO and PSO data with number lists for CO generation
 app.get('/api/po-data', (req, res) => {
-  res.json(getPOData());
+  res.json({
+    ...getPOData(),
+    ...getPSOData(),
+    poNumbers: getPONumbers(),
+    psoNumbers: getPSONumbers()
+  });
 });
 
 // Upload and parse syllabus
@@ -112,6 +120,81 @@ app.post('/api/generate-matrix', async (req, res) => {
     res.json(result);
   } catch (error) {
     console.error('Error generating matrix:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 1. Generate Course Outcomes from syllabus + POs + PSOs
+app.post('/api/generate-cos', async (req, res) => {
+  try {
+    const { courseName, courseCode, syllabusData } = req.body;
+    const result = await generateCourseOutcomes({
+      courseName: courseName || '',
+      courseCode: courseCode || '',
+      syllabusData: syllabusData || null
+    });
+    res.json(result);
+  } catch (error) {
+    console.error('Error generating COs:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 2. Map questions to COs and Bloom's level
+app.post('/api/map-questions', async (req, res) => {
+  try {
+    const { questions, courseOutcomes } = req.body;
+    if (!questions || !Array.isArray(questions)) {
+      return res.status(400).json({ error: 'questions array required' });
+    }
+    const result = await mapQuestionsToCO({
+      questions,
+      courseOutcomes: courseOutcomes || []
+    });
+    res.json(result);
+  } catch (error) {
+    console.error('Error mapping questions:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 3. Calculate CO and PO/PSO attainment
+app.post('/api/calculate-attainment', (req, res) => {
+  try {
+    const { studentMarks, questionStructure, questionCoMapping, coPoPsoMatrix, thresholds } = req.body;
+    if (!studentMarks || !questionStructure || !questionCoMapping) {
+      return res.status(400).json({ error: 'studentMarks, questionStructure, questionCoMapping required' });
+    }
+    const coResult = calculateCOAttainment(
+      studentMarks,
+      questionStructure,
+      questionCoMapping,
+      thresholds
+    );
+    const { poAttainment, psoAttainment } = calculatePOPSOAttainment(coResult.coAttainment, coPoPsoMatrix || {});
+    res.json({
+      coAttainment: coResult.coAttainment,
+      byStudent: coResult.byStudent,
+      poAttainment,
+      psoAttainment
+    });
+  } catch (error) {
+    console.error('Error calculating attainment:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Build CO-PO-PSO matrix from CO mapping (for attainment)
+app.post('/api/build-matrix-from-cos', (req, res) => {
+  try {
+    const { courseOutcomes } = req.body;
+    if (!courseOutcomes || !Array.isArray(courseOutcomes)) {
+      return res.status(400).json({ error: 'courseOutcomes array required' });
+    }
+    const matrix = buildMatrixFromCOMapping(courseOutcomes);
+    res.json({ matrix });
+  } catch (error) {
+    console.error('Error building matrix:', error);
     res.status(500).json({ error: error.message });
   }
 });

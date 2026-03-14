@@ -8,7 +8,7 @@ export default defineConfig({
     strictPort: false, // Allow Vite to try another port if 3000 is taken
     proxy: {
       '/api': {
-        target: process.env.VITE_API_URL || 'http://localhost:5001',
+        target: process.env.VITE_API_URL || 'http://localhost:5050',
         changeOrigin: true
       }
     }
